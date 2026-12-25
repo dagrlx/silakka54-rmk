@@ -1,0 +1,426 @@
+diff --git a/rmk/src/event/mod.rs b/rmk/src/event/mod.rs
+index cb80d23..6b23eb7 100644
+--- a/rmk/src/event/mod.rs
++++ b/rmk/src/event/mod.rs
+@@ -73,7 +73,7 @@ pub use input::{
+ pub use split::ClearPeerEvent;
+ #[cfg(feature = "split")]
+ pub use split::{CentralConnectedEvent, PeripheralBatteryEvent, PeripheralConnectedEvent};
+-pub use state::{LayerChangeEvent, LedIndicatorEvent, SleepStateEvent, WpmUpdateEvent};
++pub use state::{IndicatorStateEvent, LayerChangeEvent, LedIndicatorEvent, SleepStateEvent, WpmUpdateEvent};
+ 
+ /// Trait for event publishers
+ pub trait EventPublisher {
+diff --git a/rmk/src/event/state.rs b/rmk/src/event/state.rs
+index 802e33f..8abd443 100644
+--- a/rmk/src/event/state.rs
++++ b/rmk/src/event/state.rs
+@@ -19,6 +19,20 @@ impl LayerChangeEvent {
+ 
+ impl_payload_wrapper!(LayerChangeEvent, u8);
+ 
++/// Keyboard state for indicator LEDs, published by the central `Keyboard` and
++/// forwarded to split peripherals. Subscribers: LED processor + split driver.
++#[event(channel_size = 2, pubs = 2, subs = 4)]
++#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, MaxSize)]
++#[cfg_attr(feature = "defmt", derive(defmt::Format))]
++pub struct IndicatorStateEvent {
++    /// Caps Word is active
++    pub caps_word: bool,
++    /// A one-shot modifier or layer is waiting for the next key
++    pub one_shot: bool,
++    /// No key event for `INDICATOR_IDLE_TIMEOUT`
++    pub idle: bool,
++}
++
+ /// WPM updated event
+ #[event(channel_size = crate::WPM_UPDATE_EVENT_CHANNEL_SIZE, pubs = crate::WPM_UPDATE_EVENT_PUB_SIZE, subs = crate::WPM_UPDATE_EVENT_SUB_SIZE)]
+ #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, MaxSize)]
+diff --git a/rmk/src/keyboard.rs b/rmk/src/keyboard.rs
+index 43c5d00..6ff6fc1 100644
+--- a/rmk/src/keyboard.rs
++++ b/rmk/src/keyboard.rs
+@@ -22,7 +22,7 @@ use crate::core_traits::Runnable;
+ #[cfg(all(feature = "split", feature = "_ble"))]
+ use crate::event::ClearPeerEvent;
+ use crate::event::{
+-    ActionEvent, KeyboardEvent, KeyboardEventSource, ModifierEvent, SubscribableEvent, publish_event,
++    ActionEvent, IndicatorStateEvent, KeyboardEvent, KeyboardEventSource, ModifierEvent, SubscribableEvent, publish_event,
+     publish_event_async,
+ };
+ use crate::hid::{KeyboardReport, Report};
+@@ -64,6 +64,9 @@ pub(crate) fn current_led_indicator() -> LedIndicator {
+     LedIndicator::from_bits(LOCK_LED_STATES.load(core::sync::atomic::Ordering::Relaxed))
+ }
+ 
++/// Without key events for this long the keyboard reports `idle` (indicator LEDs turn off).
++const INDICATOR_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
++
+ /// State machine for Caps Word
+ #[derive(Debug, Default)]
+ enum CapsWordState {
+@@ -105,6 +108,24 @@ impl CapsWordState {
+         }
+     }
+ 
++    /// Instant at which an activated Caps Word times out
++    fn deadline(&self) -> Option<Instant> {
++        if let CapsWordState::Activated { timer, .. } = self {
++            Some(*timer + Self::TIMEOUT)
++        } else {
++            None
++        }
++    }
++
++    /// Deactivate Caps Word if it has timed out
++    fn expire(&mut self) {
++        if let CapsWordState::Activated { timer, .. } = self {
++            if timer.elapsed() >= Self::TIMEOUT {
++                self.deactivate();
++            }
++        }
++    }
++
+     /// Return whether Caps Word is active (and has not timed out)
+     fn is_active(&self) -> bool {
+         if let CapsWordState::Activated { timer, .. } = self {
+@@ -152,9 +173,14 @@ impl Runnable for Keyboard<'_> {
+                 None => Some(self.keyboard_event_subscriber.next_message_pure().await),
+             };
+             match event {
+-                Some(event) => self.process_inner(event).await,
++                Some(event) => {
++                    self.last_activity = Instant::now();
++                    self.idle = false;
++                    self.process_inner(event).await
++                }
+                 None => self.fire_expired().await,
+             }
++            self.sync_indicator_state();
+         }
+     }
+ }
+@@ -203,6 +229,12 @@ pub struct Keyboard<'a> {
+ 
+     /// Caps Word state machine
+     caps_word: CapsWordState,
++    /// Last state published as an `IndicatorStateEvent`
++    indicator_published: IndicatorStateEvent,
++    /// Time of the last key event, for the idle indicator
++    last_activity: Instant,
++    /// No key event for `INDICATOR_IDLE_TIMEOUT`
++    idle: bool,
+ 
+     /// When the next macro op may run.
+     macro_due: Instant,
+@@ -248,6 +280,9 @@ impl<'a> Keyboard<'a> {
+             #[cfg(feature = "_ble")]
+             user_hold: None,
+             caps_word: CapsWordState::default(),
++            indicator_published: IndicatorStateEvent::default(),
++            last_activity: Instant::now(),
++            idle: false,
+             macro_due: Instant::from_ticks(0),
+             fork_states: [None; FORK_MAX_NUM],
+             fork_keep_mask: ModifierCombination::default(),
+@@ -307,6 +342,8 @@ impl<'a> Keyboard<'a> {
+             buffered,
+             self.mouse.next_deadline(),
+             self.keymap.macros(|m| m.is_playing()).then_some(self.macro_due),
++            self.caps_word.deadline(),
++            (!self.idle).then_some(self.last_activity + INDICATOR_IDLE_TIMEOUT),
+         ]
+         .into_iter()
+         .flatten()
+@@ -326,6 +363,24 @@ impl<'a> Keyboard<'a> {
+         self.fire_user_hold().await;
+         self.fire_mouse_repeat().await;
+         self.fire_macro().await;
++        self.caps_word.expire();
++        if !self.idle && self.last_activity.elapsed() >= INDICATOR_IDLE_TIMEOUT {
++            self.idle = true;
++        }
++    }
++
++    /// Publish an `IndicatorStateEvent` when the indicator state differs from the last published one.
++    fn sync_indicator_state(&mut self) {
++        let state = IndicatorStateEvent {
++            caps_word: self.caps_word.is_active(),
++            one_shot: matches!(self.osm_state, OneShotState::Initial(_) | OneShotState::Single(_))
++                || matches!(self.osl_state, OneShotState::Initial(_) | OneShotState::Single(_)),
++            idle: self.idle,
++        };
++        if state != self.indicator_published {
++            self.indicator_published = state;
++            publish_event(state);
++        }
+     }
+ 
+     /// Resolve `key` if its timeout has passed: dispatch the combo it waits on, or
+diff --git a/rmk/src/split/driver.rs b/rmk/src/split/driver.rs
+index 3a6a948..b82e35a 100644
+--- a/rmk/src/split/driver.rs
++++ b/rmk/src/split/driver.rs
+@@ -3,13 +3,14 @@
+ use core::cell::Cell;
+ 
+ use embassy_futures::select::{Either, select};
++use embassy_time::{Instant, with_deadline};
+ use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
+ use futures::FutureExt;
+ use rmk_types::battery::BatteryStatus;
+ #[cfg(feature = "rynk")]
+ use rmk_types::protocol::rynk::PeripheralStatus;
+ 
+-use super::{PeripheralMatrixConfig, SplitMessage};
++use super::{PERIPHERAL_TIMEOUT, PeripheralMatrixConfig, SplitMessage};
+ #[cfg(feature = "dfu_split")]
+ use crate::event::DfuCmdEvent;
+ #[cfg(feature = "_ble")]
+@@ -99,6 +100,13 @@ pub(crate) fn current_peripheral_battery_status(id: usize) -> Option<BatteryStat
+     PERIPHERAL_SLOTS.lock(|slots| slots.get().get(id).map(|slot| slot.battery))
+ }
+ 
++/// Latched connected state of peripheral `id` (`false` when out of range).
++/// Read this instead of relying on a single `PeripheralConnectedEvent` edge,
++/// which a subscriber created after the first heartbeat would miss.
++pub fn current_peripheral_connected(id: usize) -> bool {
++    PERIPHERAL_SLOTS.lock(|slots| slots.get().get(id).is_some_and(|s| s.connected))
++}
++
+ /// Latest snapshot for peripheral `id`, or `None` when `id` is out of range.
+ #[cfg(feature = "rynk")]
+ pub(crate) fn current_peripheral_status(id: usize) -> Option<PeripheralStatus> {
+@@ -192,6 +200,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
+ 
+         let mut indicator_sub = crate::event::LedIndicatorEvent::subscriber();
+         let mut layer_sub = crate::event::LayerChangeEvent::subscriber();
++        let mut indicator_state_sub = crate::event::IndicatorStateEvent::subscriber();
+         // Subscribe before the initial send so any change racing past the
+         // snapshot is still delivered to us.
+         let mut connection_sub = crate::event::ConnectionStatusChangeEvent::subscriber();
+@@ -205,15 +214,17 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
+         #[cfg(feature = "dfu_split")]
+         let mut dfu_sub = DfuCmdEvent::subscriber();
+ 
++        // Last values forwarded to the peripheral, resent whenever it (re)appears:
++        // a wired peripheral is powered through the TRRS and cold-boots on reconnect.
++        let mut layer = 0u8;
++        let mut indicator_state = crate::event::IndicatorStateEvent::default();
++        // Liveness from `SplitMessage::Heartbeat` (or any other message).
++        let mut connected = false;
++        let mut last_rx = Instant::now();
++
+         // Send the current state when the session starts.
+-        for message in [
+-            SplitMessage::ConnectionStatus(crate::state::current_connection_status()),
+-            SplitMessage::KeyboardIndicator(crate::keyboard::current_led_indicator().into_bits()),
+-            SplitMessage::SleepState(crate::state::current_sleep_state()),
+-        ] {
+-            if self.send(&message).await.is_err() {
+-                return;
+-            }
++        if self.send_snapshot(layer, indicator_state).await.is_err() {
++            return;
+         }
+ 
+         #[cfg(feature = "dfu_split")]
+@@ -225,6 +236,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
+                 crate::select_biased_with_feature! {
+                     e = indicator_sub.next_event().fuse() => SplitMessage::KeyboardIndicator(e.0.into_bits()),
+                     e = layer_sub.next_event().fuse() => SplitMessage::Layer(e.0),
++                    e = indicator_state_sub.next_event().fuse() => SplitMessage::IndicatorState(e),
+                     e = connection_sub.next_event().fuse() => SplitMessage::ConnectionStatus(e.0),
+                     with_feature("_ble"): _ = clear_peer_sub.next_event().fuse() => {
+                         #[cfg(feature = "storage")]
+@@ -245,17 +257,38 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
+             #[cfg(not(feature = "dfu_split"))]
+             let event_or_signal = next_event_to_peri;
+ 
+-            match select(self.transceiver.read(), event_or_signal).await {
+-                Either::First(read_result) => match read_result {
++            match select(with_deadline(last_rx + PERIPHERAL_TIMEOUT, self.transceiver.read()), event_or_signal).await {
++                Either::First(Err(_timeout)) => {
++                    if connected {
++                        connected = false;
++                        set_peripheral_connected(self.id, false);
++                    }
++                    last_rx = Instant::now();
++                }
++                Either::First(Ok(read_result)) => {
++                    // Only well-formed messages count: a floating RX line produces read errors.
++                    if read_result.is_ok() {
++                        last_rx = Instant::now();
++                        if !connected {
++                            connected = true;
++                            set_peripheral_connected(self.id, true);
++                            if self.send_snapshot(layer, indicator_state).await.is_err() {
++                                return;
++                            }
++                        }
++                    }
++                    match read_result {
+                     #[cfg(feature = "dfu_split")]
+                     Ok(SplitMessage::FirmwareHashResponse(hash)) => {
+                         self.handle_proactive_hash(hash).await;
+                     }
+                     Ok(split_message) => self.process_peripheral_message(split_message).await,
+                     Err(e) => error!("Peripheral message read error: {:?}", e),
+-                },
++                    }
++                }
+                 #[cfg(feature = "dfu_split")]
+                 Either::Second(Either::First(msg)) => {
++                    remember(&msg, &mut layer, &mut indicator_state);
+                     if self.send(&msg).await.is_err() {
+                         return;
+                     }
+@@ -266,6 +299,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
+                 }
+                 #[cfg(not(feature = "dfu_split"))]
+                 Either::Second(msg) => {
++                    remember(&msg, &mut layer, &mut indicator_state);
+                     if self.send(&msg).await.is_err() {
+                         return;
+                     }
+@@ -274,6 +308,20 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
+         }
+     }
+ 
++    /// Send the full central state to the peripheral.
++    async fn send_snapshot(&mut self, layer: u8, indicator_state: crate::event::IndicatorStateEvent) -> Result<(), ()> {
++        for message in [
++            SplitMessage::ConnectionStatus(crate::state::current_connection_status()),
++            SplitMessage::KeyboardIndicator(crate::keyboard::current_led_indicator().into_bits()),
++            SplitMessage::SleepState(crate::state::current_sleep_state()),
++            SplitMessage::Layer(layer),
++            SplitMessage::IndicatorState(indicator_state),
++        ] {
++            self.send(&message).await?;
++        }
++        Ok(())
++    }
++
+     /// Process a single message from the peripheral.
+     async fn process_peripheral_message(&self, split_message: SplitMessage) {
+         trace!("Got message from peripheral: {:?}", split_message);
+@@ -310,7 +358,17 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
+             SplitMessage::FirmwareUpdateConfirm => {
+                 info!("dfu_split: stale update confirm in event loop, ignoring");
+             }
++            SplitMessage::Heartbeat => {}
+             _ => warn!("{:?} should not come from peripheral", split_message),
+         }
+     }
+ }
++
++/// Cache the state the snapshot resends after a peripheral reconnect.
++fn remember(msg: &SplitMessage, layer: &mut u8, indicator_state: &mut crate::event::IndicatorStateEvent) {
++    match msg {
++        SplitMessage::Layer(l) => *layer = *l,
++        SplitMessage::IndicatorState(s) => *indicator_state = *s,
++        _ => {}
++    }
++}
+diff --git a/rmk/src/split/mod.rs b/rmk/src/split/mod.rs
+index 234f39a..6a3cfa4 100644
+--- a/rmk/src/split/mod.rs
++++ b/rmk/src/split/mod.rs
+@@ -6,7 +6,7 @@ use serde::{Deserializer, Serializer};
+ 
+ #[cfg(feature = "_ble")]
+ use crate::event::BatteryStatusEvent;
+-use crate::event::{KeyboardEvent, PointingEvent};
++use crate::event::{IndicatorStateEvent, KeyboardEvent, PointingEvent};
+ 
+ #[cfg(feature = "_ble")]
+ pub mod ble;
+@@ -15,6 +15,7 @@ pub mod central;
+ pub(crate) mod dfu;
+ /// Common abstraction layer of split driver
+ pub(crate) mod driver;
++pub use driver::current_peripheral_connected;
+ pub mod peripheral;
+ #[cfg(feature = "rp2040")]
+ pub mod rp;
+@@ -106,8 +107,18 @@ pub(crate) enum SplitMessage {
+     /// Central → Peripheral: request system reset.
+     #[cfg(feature = "dfu_split")]
+     SystemReset,
++    // Appended at the end so the existing postcard discriminants stay unchanged.
++    /// Indicator state (Caps Word, one-shot, idle) from central to peripheral.
++    IndicatorState(IndicatorStateEvent),
++    /// Liveness ping from peripheral to central, every `HEARTBEAT_INTERVAL`.
++    Heartbeat,
+ }
+ 
++/// How often the peripheral sends `SplitMessage::Heartbeat`.
++pub(crate) const HEARTBEAT_INTERVAL: embassy_time::Duration = embassy_time::Duration::from_millis(500);
++/// Without any message for this long the central marks the peripheral as disconnected.
++pub(crate) const PERIPHERAL_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_millis(1500);
++
+ // -----------------------------------------------------------------------
+ // FirmwareChunkData — buffer for dfu_split firmware transfer
+ // -----------------------------------------------------------------------
+diff --git a/rmk/src/split/peripheral.rs b/rmk/src/split/peripheral.rs
+index 7ba5c9c..3a2fdf2 100644
+--- a/rmk/src/split/peripheral.rs
++++ b/rmk/src/split/peripheral.rs
+@@ -23,7 +23,7 @@ use crate::dfu::{DfuCmd, DfuTarget, SPLIT_RESPONSE_CHANNEL, SplitResponse};
+ #[cfg(feature = "dfu_split")]
+ use crate::event::DfuCmdEvent;
+ use crate::event::{
+-    KeyboardEvent, LayerChangeEvent, LedIndicatorEvent, PointingEvent, SleepStateEvent, SubscribableEvent,
++    IndicatorStateEvent, KeyboardEvent, LayerChangeEvent, LedIndicatorEvent, PointingEvent, SleepStateEvent, SubscribableEvent,
+     publish_event,
+ };
+ #[cfg(feature = "display")]
+@@ -105,6 +105,9 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
+ 
+         let mut key_sub = KeyboardEvent::subscriber();
+         let mut pointing_sub = PointingEvent::subscriber();
++        // Liveness for the central: one message right away, then one per interval.
++        self.split_driver.write(&SplitMessage::Heartbeat).await.ok();
++        let mut heartbeat = embassy_time::Ticker::every(super::HEARTBEAT_INTERVAL);
+         #[cfg(feature = "_ble")]
+         let mut battery_sub = BatteryStatusEvent::subscriber();
+ 
+@@ -113,6 +116,7 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
+                 crate::select_biased_with_feature! {
+                     e = key_sub.next_message_pure().fuse() => SplitMessage::Key(e),
+                     e = pointing_sub.next_message_pure().fuse() => SplitMessage::Pointing(e),
++                    _ = heartbeat.next().fuse() => SplitMessage::Heartbeat,
+                     with_feature("_ble"): e = battery_sub.next_event().fuse() => SplitMessage::BatteryStatus(e),
+                 }
+             };
+@@ -159,6 +163,7 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
+                         SplitMessage::SleepState(sleeping) => {
+                             publish_event(SleepStateEvent::new(sleeping));
+                         }
++                        SplitMessage::IndicatorState(state) => publish_event::<IndicatorStateEvent>(state),
+                         // --- dfu_split: firmware update handlers ---
+                         #[cfg(feature = "dfu_split")]
+                         SplitMessage::FirmwareHashQuery => {
+diff --git a/rmk/src/split/serial/mod.rs b/rmk/src/split/serial/mod.rs
+index d7323aa..1de99d7 100644
+--- a/rmk/src/split/serial/mod.rs
++++ b/rmk/src/split/serial/mod.rs
+@@ -1,7 +1,7 @@
+ use embedded_io_async::{Read, Write};
+ 
+ use super::driver::SplitDriverError;
+-use crate::split::driver::{PeripheralManager, SplitReader, SplitWriter, set_peripheral_connected};
++use crate::split::driver::{PeripheralManager, SplitReader, SplitWriter};
+ use crate::split::{SPLIT_MESSAGE_MAX_SIZE, SplitMessage};
+ 
+ /// Run a split peripheral manager over an asynchronous serial port.
+@@ -23,8 +23,7 @@ pub(crate) async fn run_serial_peripheral_manager<S: Read + Write>(
+     );
+     info!("Running peripheral manager {}", id);
+ 
+-    // A wired peripheral is connected for as long as its manager runs.
+-    set_peripheral_connected(id, true);
++    // Connected/disconnected is driven by the peripheral heartbeat in `PeripheralManager::run`.
+     peripheral_manager.run().await;
+ }
+ 

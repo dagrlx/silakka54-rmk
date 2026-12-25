@@ -1,0 +1,184 @@
+# Silakka54 -> RMK (portado de silakka54_21-10-26.vil + hardware de vial-qmk/keyboards/silakka54). Se edita a mano.
+# Matriz global 5x12: izquierda = cols 0-5 (central), derecha = cols 6-11 (periférico, espejada).
+# El central es la mitad izquierda: es la que debe ir al USB del host.
+
+[keyboard]
+name = "Silakka54"
+product_name = "Silakka54"
+vendor_id = 0xFEED
+product_id = 0x1212
+manufacturer = "Squalius-cephalus"
+chip = "rp2040"
+
+[layout]
+rows = 5
+cols = 12
+map = """
+(0,0,L)  (0,1,L)  (0,2,L)  (0,3,L)  (0,4,L)  (0,5,L)  (0,11,R)  (0,10,R)  (0,9,R)  (0,8,R)  (0,7,R)  (0,6,R)
+(1,0,L)  (1,1,L)  (1,2,L)  (1,3,L)  (1,4,L)  (1,5,L)  (1,11,R)  (1,10,R)  (1,9,R)  (1,8,R)  (1,7,R)  (1,6,R)
+(2,0,L)  (2,1,L)  (2,2,L)  (2,3,L)  (2,4,L)  (2,5,L)  (2,11,R)  (2,10,R)  (2,9,R)  (2,8,R)  (2,7,R)  (2,6,R)
+(3,0,L)  (3,1,L)  (3,2,L)  (3,3,L)  (3,4,L)  (3,5,L)  (3,11,R)  (3,10,R)  (3,9,R)  (3,8,R)  (3,7,R)  (3,6,R)
+                    (4,3,*)  (4,4,*)  (4,5,*)    (4,11,*)  (4,10,*)  (4,9,*)
+"""
+# Pulgares = `*` (bilateral): quedan fuera del Chordal Hold (unilateral_tap), como recomienda QMK. En el QMK
+# original eran L/R: LT(1) + F1-F12 rápido salía como tap (').
+
+[keymap]
+layers = 8
+
+[[keymap.layer]]
+name = "L0"
+keys = """
+Escape                      Kc1                         Kc2                         Kc3                         Kc4                         Kc5                           Kc6                         Kc7                         Kc8                         Kc9                         Kc0                         Minus                       
+Tab                         Q                           W                           E                           R                           T                             Y                           U                           I                           O                           P                           LeftBracket                 
+CapsLock                    MT(A, LShift)               MT(S, LCtrl)                MT(D, LAlt)                 MT(F, LGui)                 G                             H                           MT(J, RGui)                 MT(K, RAlt)                 MT(L, RCtrl)                MT(Semicolon, RShift)       Backspace                   
+LT(3, NonusBackslash, thumb) Z                           X                           C                           V                           B                             N                           M                           Comma                       Dot                         Slash                       RightBracket                
+                                                                                    TD(2)                       LT(1, Quote, thumb)         TD(3)                         Space                       Enter                       MT(Delete, LAlt, thumb)     
+"""
+
+[[keymap.layer]]
+name = "L1"
+keys = """
+No                No                No                No                No                No                  No                No                No                No                No                No                
+_                 F1                F2                F3                F4                No                  AudioVolDown      AudioVolUp        Up                MediaRewind       MediaPlayPause    MediaFastForward  
+_                 F5                F6                F7                F8                BrightnessUp        No                Left              Down              Right             No                Delete            
+_                 F9                F10               F11               F12               BrightnessDown      AudioMute         Home              PageDown          PageUp            End               No                
+                                                      _                 _                 _                   _                 _                 _                 
+"""
+
+[[keymap.layer]]
+name = "L2"
+keys = """
+No                        _                         _                         _                         _                         _                           _                         _                         _                         _                         _                         _                         
+_                         _                         _                         _                         _                         _                           WM(Kc0, LShift)           WM(Kc2, LShift)           WM(Kc3, LAlt)             WM(Kc4, LShift)           WM(Kc5, LShift)           Grave                     
+_                         _                         _                         _                         _                         _                           WM(RightBracket, LShift)  TD(1)                     TD(0)                     WM(Kc2, LAlt)             WM(Kc6, LShift)           _                         
+_                         _                         _                         _                         _                         _                           WM(LeftBracket, LShift)   WM(Kc7, LShift)           WM(Kc1, LAlt)             WM(Grave, LAlt)           WM(Quote, LShift)         NonusHash                 
+                                                                              _                         _                         _                           _                         _                         _                         
+"""
+
+[[keymap.layer]]
+name = "L3"
+keys = """
+_                  _                  _                  _                  _                  _                    _                  _                  _                  _                  _                  _                  
+_                  _                  _                  _                  _                  _                    KpPlus             Kc7                Kc8                Kc9                KpAsterisk         _                  
+_                  _                  _                  _                  _                  _                    KpMinus            Kc4                Kc5                Kc6                Comma              _                  
+_                  _                  _                  _                  _                  _                    Kc0                Kc1                Kc2                Kc3                KpSlash            _                  
+                                                         _                  WM(No, LCtrl | LAlt)  _                    _                  _                  _                  
+"""
+
+[[keymap.layer]]
+name = "L4"
+keys = """
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+         _  _  _    _  _  _  
+"""
+
+[[keymap.layer]]
+name = "L5"
+keys = """
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+         _  _  _    _  _  _  
+"""
+
+[[keymap.layer]]
+name = "L6"
+keys = """
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+         _  _  _    _  _  _  
+"""
+
+[[keymap.layer]]
+name = "L7"
+keys = """
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+_  _  _  _  _  _    _  _  _  _  _  _  
+         _  _  _    _  _  _  
+"""
+
+[storage]
+
+[behavior.one_shot]
+timeout = "5s"
+
+[behavior.morse]
+# Valores generales de los tap-hold y tap dances (salvo lo que cambie el perfil `thumb`), que se ajustan desde Vial
+# (QMK Settings > Tap-Hold). Lo que cambies en Vial se guarda en flash y manda sobre estos valores iniciales.
+# Iniciales = tu QMK (silakka54_21-10-26.vil): Tapping Term 200, Permissive Hold on, Hold On Other Key Press off,
+# Quick Tap 200, Chordal Hold on, Flow Tap 150. A diferencia de QMK, el Chordal Hold aquí también afecta a los
+# tap dances fuera de los pulgares (TD(4), TD(0), TD(1)).
+# Perfil `thumb`: sin Flow Tap, para que el hold funcione aunque acabes de teclear (QMK solo aplica Flow Tap a
+# letras, espacio y . , ; /). Vial no sabe representarlo en LT/MT: si reasignas esas teclas o cargas un .vil, se pierde.
+profiles = { thumb = { enable_flow_tap = false } }
+unilateral_tap = true
+enable_flow_tap = true
+prior_idle_time = "150ms"
+permissive_hold = true
+hold_timeout = "200ms"
+gap_timeout = "200ms"
+quick_tap_timeout = "200ms"
+
+# Tap dances 0-4 de Vial (mismo índice que TD(n) en el keymap).
+morses = [
+  { tap = "WM(Equal, LShift)", hold = "WM(Minus, LShift)" },
+  { tap = "Equal", hold = "WM(Kc1, LShift)" },
+  { tap = "CapsWordToggle", hold = "LGui", profile = "thumb" },
+  { tap = "OSM(LShift)", hold = "MO(2)", profile = "thumb" },
+  # TD(4) (sin asignar en el keymap; disponible en Vial) según silakka54_21-10-26.vil: tap = one-shot Hyper, hold = one-shot Option+Cmd.
+  { tap = "OSM(LCtrl | LShift | LAlt | LGui)", hold = "OSM(LAlt | LGui)", profile = "thumb" },
+]
+
+[behavior.combo]
+timeout = "50ms"
+combos = [
+  { actions = ["R", "T"], output = "WM(Kc8, LShift)" },
+  { actions = ["Y", "U"], output = "WM(Kc9, LShift)" },
+  { actions = ["V", "B"], output = "WM(Quote, LAlt)" },
+  { actions = ["N", "M"], output = "WM(Backslash, LAlt)" },
+  { actions = ["MT(F, LGui)", "G"], output = "WM(LeftBracket, LAlt)" },
+  { actions = ["MT(J, RGui)", "H"], output = "WM(RightBracket, LAlt)" },
+  { actions = ["M", "Comma"], output = "Delete" },
+]
+
+[split]
+connection = "serial"
+
+# QMK: SERIAL_USART_FULL_DUPLEX, TX=GP0, RX=GP1 (UART0) en ambas mitades.
+[split.central]
+rows = 5
+cols = 6
+row_offset = 0
+col_offset = 0
+serial = [{ instance = "UART0", tx_pin = "PIN_0", rx_pin = "PIN_1" }]
+[split.central.matrix]
+matrix_type = "normal"
+row_pins = ["PIN_2", "PIN_3", "PIN_4", "PIN_5", "PIN_6"]
+col_pins = ["PIN_7", "PIN_8", "PIN_9", "PIN_10", "PIN_11", "PIN_12"]
+# Equivale a bootmagic: mantener (0,0) = Esc al conectar entra al bootloader.
+bootmagic = [0, 0]
+
+[[split.peripheral]]
+rows = 5
+cols = 6
+row_offset = 0
+col_offset = 6
+serial = [{ instance = "UART0", tx_pin = "PIN_0", rx_pin = "PIN_1" }]
+[split.peripheral.matrix]
+matrix_type = "normal"
+row_pins = ["PIN_2", "PIN_3", "PIN_4", "PIN_5", "PIN_6"]
+col_pins = ["PIN_7", "PIN_8", "PIN_9", "PIN_10", "PIN_11", "PIN_12"]
+bootmagic = [0, 0]
+
+# Desbloqueo de Vial: mantener Esc + 1, como en QMK (requiere la feature `host_lock` en Cargo.toml).
+[host]
+unlock_keys = [[0, 0], [0, 1]]

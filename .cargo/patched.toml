@@ -1,0 +1,7 @@
+# Config de cargo solo para el build "patched": sustituye RMK (git) por la copia parchada de vendor/rmk.
+# Se usa así: cargo build --config .cargo/patched.toml --features patched   (build.sh lo hace por ti)
+[patch."https://github.com/rmk-rs/rmk"]
+rmk = { path = "vendor/rmk/rmk" }
+rmk-types = { path = "vendor/rmk/rmk-types" }
+rmk-macro = { path = "vendor/rmk/rmk-macro" }
+rmk-config = { path = "vendor/rmk/rmk-config" }
