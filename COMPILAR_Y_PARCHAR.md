@@ -19,7 +19,8 @@ Guía completa para repetir todo el proceso tú solo. Está pensada para leerla 
 | `patches/0001-rmk-led-indicators.patch` | El parche: añade `IndicatorStateEvent` (Caps Word, one-shot, inactividad) y un heartbeat en el split serie. |
 | `.cargo/patched.toml` | Le dice a cargo que, en el build `patched`, use `vendor/rmk` en vez de RMK desde git. |
 | `Cargo.toml` | Fija el commit de RMK (`rev`) que usa el build `vanilla`, y define la feature `patched`. |
-| `build.sh` | Compila y genera los UF2. Dos modos: parcheado (por defecto) y `--vanilla`. |
+| `mise.toml` | Usa el Rust más reciente y define la tarea `build` (`mise run build`): instala el target de la RP2040 si falta y ejecuta `build.sh`. |
+| `build.sh` | Compila y genera los UF2. Dos modos: parcheado (por defecto) y `--vanilla`. Lo llama la tarea `build`. |
 | `tools/update_rmk.sh` | Actualiza RMK a otra versión: cambia el `rev` y rehace `vendor/rmk` con el parche. |
 | `uf2/` | Firmwares compilados. |
 
@@ -43,25 +44,24 @@ Los dos comparten tu `keyboard.toml`, `vial.json` y `src/`. Cada modo compila en
 ## 2. Requisitos (una sola vez)
 
 ```sh
-rustup target add thumbv6m-none-eabi      # target de la RP2040
 rustup component add rust-src llvm-tools
 cargo install flip-link                   # linker que detecta desbordes de pila
 cargo install elf2uf2-rs                  # convierte el binario a UF2
 ```
 
-Comprueba con `rustc --version` y `which flip-link elf2uf2-rs`.
+Comprueba con `rustc --version` y `which flip-link elf2uf2-rs`. El target de la RP2040 (`thumbv6m-none-eabi`) no hace falta instalarlo a mano: lo hace `mise run build`.
 
 ## 3. Compilar
 
 ```sh
 cd /Users/dgarciar/Silakka54/rmk-silakka54-led
-./build.sh                 # parcheado: uf2/silakka54_rmk_LED_PATCHED_{central,peripheral}.uf2
-./build.sh --vanilla       # sin parche: uf2/silakka54_rmk_LED_VANILLA_{central,peripheral}.uf2
-./build.sh v0.9.1          # opcional: sufijo en el nombre (útil para anotar la versión de RMK)
-./build.sh --vanilla v0.9.1
+mise run build 26-12-26             # parcheado: uf2/silakka54_rmk_LED_PATCHED_26-12-26_{central,peripheral}.uf2
+mise run build --vanilla 26-12-26   # sin parche: uf2/silakka54_rmk_LED_VANILLA_26-12-26_{central,peripheral}.uf2
 ```
 
-- Usa siempre `build.sh`: es quien pasa a cargo el modo, la feature `patched` y la carpeta de compilación.
+- El sufijo (fecha, versión de RMK...) es opcional, pero ponlo siempre: sin él se sobrescriben los UF2 que no llevan sufijo.
+- Usa la tarea y no `./build.sh` directamente: cada versión nueva de Rust se instala sin el target de la RP2040, y la tarea lo añade. Tampoco uses `cargo build` a mano: `build.sh` pasa a cargo el modo, la feature `patched` y la carpeta de compilación.
+- Si una versión nueva de Rust no compila, pon `rust = "1.101.0"` (la última probada) en `mise.toml`, ejecuta `mise install` y repite.
 - La primera compilación de cada modo tarda varios minutos (baja y compila dependencias). Las siguientes, segundos.
 - En `uf2/` también quedan versiones anteriores para volver atrás (ver apartado 9).
 - Si solo cambias el keymap, hazlo en **Vial** (no hace falta compilar). Compila solo si cambias `keyboard.toml`, `src/` o RMK.
@@ -83,7 +83,7 @@ Flashea **siempre las dos mitades con la misma versión**: el parche cambia los 
 0. Destello de arranque: al conectar, cada LED se enciende en blanco tenue cerca de 1 s y luego pasa al color de la capa (o se apaga en la capa 0). Si la izquierda parpadea en rojo justo después, la derecha tardó en arrancar: debe parar solo en menos de 1 s.
 1. Caps Word (`TD(2)` tap) enciende el LED **rojo fijo en ambas mitades**. Se apaga a los 5 s sin teclear o con espacio/puntuación.
 2. Caps Lock real (una tecla `CapsLock` asignada en Vial) también enciende el rojo.
-3. One-shot: pulsa `TD(3)` (Shift one-shot) o `TD(4)` (Hyper). Ambos LEDs parpadean lento en **ámbar** hasta que pulses la siguiente tecla o pasen 5 s.
+3. One-shot: pulsa `TD(3)` (Shift one-shot) o `TD(4)` (Hyper; sin tecla asignada por defecto, ponla en Vial). Ambos LEDs parpadean lento en **ámbar** hasta que pulses la siguiente tecla o pasen 5 s.
 4. Inactividad: deja el teclado 5 min sin tocar con Caps Lock activo (o en una capa con color). Los LEDs se apagan; al pulsar cualquier tecla vuelven.
 5. Desconexión: con el teclado conectado, desconecta el TRRS. La izquierda parpadea **rojo rápido** (la derecha se apaga, no tiene alimentación). Al reconectar deja de parpadear y la derecha muestra la capa y el Caps actuales.
    **Ojo:** conectar/desconectar el TRRS con el USB enchufado puede dañar la RP2040 (corto momentáneo en los pines). Si prefieres no arriesgar, sáltate esta prueba o hazla una sola vez.
@@ -120,8 +120,8 @@ cd /Users/dgarciar/Silakka54/rmk-silakka54-led
 tools/update_rmk.sh <tag-rama-o-commit>              # actualiza vanilla y vendor/rmk + parche
 tools/update_rmk.sh <tag-rama-o-commit> --no-patch   # solo vanilla (cambia el rev de Cargo.toml)
 
-./build.sh --vanilla <version>   # primero prueba esta: es la más sencilla
-./build.sh <version>             # y luego la parcheada
+mise run build --vanilla <version>   # primero prueba esta: es la más sencilla
+mise run build <version>             # y luego la parcheada
 ```
 
 El script clona RMK, comprueba que el parche aplica (`git apply --check`) y solo entonces cambia `vendor/rmk` y el `rev`. Si el parche no aplica, **se detiene sin tocar nada** y debes seguir el camino manual.
@@ -164,10 +164,12 @@ Y cambia a mano el `rev` de `rmk` en `Cargo.toml` por el hash completo del commi
 - Si `keyboard.toml` falla, mira la documentación de RMK de esa versión: pueden cambiar nombres de campos (`[behavior.morse]`, `[split]`) o de teclas.
 - Si `src/led.rs` falla, revisa la API de `#[processor]` y de los eventos `LayerChangeEvent`/`LedIndicatorEvent`/`PeripheralConnectedEvent`.
 - Actualiza este documento (commit base).
+
 ## 8. Problemas frecuentes
 
 | Síntoma | Causa y solución |
 |---|---|
+| `can't find crate for core` / falta el target `thumbv6m-none-eabi` | Rust se actualizó y compilaste con `./build.sh`. Usa `mise run build`. |
 | `couldn't read .../README.md` al compilar | Enlace simbólico roto en `vendor/rmk`. Ver paso 4 del apartado 7. |
 | Dos copias de `rmk-types` en `cargo tree -d` | Mezclaste el repositorio git de RMK con `vendor/`. Deja solo `path = "vendor/rmk/rmk"` en `Cargo.toml`. |
 | Pánico al arrancar ("Failed to create subscriber for ...") | Demasiados suscriptores de un evento. `IndicatorStateEvent` admite 4 (usa 2: LED + reenvío). Si añades otro procesador que se suscriba a él, revisa su `subs`. Solo el botón BOOT recupera el teclado. |
@@ -176,12 +178,14 @@ Y cambia a mano el `rev` de `rmk` en `Cargo.toml` por el hash completo del commi
 | `cannot find value Irqs` en `peripheral.rs` | El macro de RMK no enlaza `DMA_IRQ_0` en el periférico: por eso `src/peripheral.rs` define `DmaIrqs` a mano. Si RMK cambia, revisa ese archivo. |
 | Un nombre de tecla del toml no compila | Mira la tabla de teclas en la documentación de RMK (`keycodes`). Los nombres no distinguen mayúsculas. |
 | El teclado no entra en modo BOOT con `Esc` | `bootmagic` solo funciona si el firmware arranca. Usa el botón BOOT físico. |
-| `patch location ... does not contain packages matching rmk` | `.cargo/patched.toml` usa rutas relativas a la carpeta del proyecto. Compila con `./build.sh` desde esta carpeta. |
+| `patch location ... does not contain packages matching rmk` | `.cargo/patched.toml` usa rutas relativas a la carpeta del proyecto. Compila con `mise run build` desde esta carpeta. |
 | `cannot find ... IndicatorStateEvent` en el build vanilla | Ese evento solo existe con el parche. Revisa los `#[cfg(feature = "patched")]` de `src/led.rs`. |
 | El destello de arranque no se ve o dura más/menos | Ajusta `BOOT_FLASH_MS` en `src/led.rs`. `POLL_MS` y el `poll_interval = 250` del atributo `#[processor]` deben coincidir. |
 
 ## 9. Volver al firmware anterior
 
+- **Versión buena actual** (dic 2026): `uf2/silakka54_rmk_LED_PATCHED_25-12-26b_{central,peripheral}.uf2`.
+- La misma sin los arreglos de reconexión de la derecha: `uf2/silakka54_rmk_LED_PATCHED_25-12-26_{central,peripheral}.uf2`.
 - Parche anterior (solo Caps Word en rojo): `uf2/silakka54_rmk_LED_CAPSWORD_{central,peripheral}.uf2`.
 - RMK oficial sin parche, con destello de arranque: `uf2/silakka54_rmk_LED_VANILLA_{central,peripheral}.uf2`.
 - Primera versión con LED (sin parche ni destello): `uf2/silakka54_rmk_led_{central,peripheral}.uf2`.

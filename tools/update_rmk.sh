@@ -38,4 +38,4 @@ fi
 
 sed -i '' -E "s/(git = \"https:\/\/github.com\/rmk-rs\/rmk\", rev = \")[0-9a-f]+/\1$HASH/" "$ROOT/Cargo.toml"
 echo "Cargo.toml: rev = $HASH"
-echo "Siguiente: ./build.sh   y/o   ./build.sh --vanilla"
+echo "Siguiente: mise run build <sufijo>   y/o   mise run build --vanilla <sufijo>"
