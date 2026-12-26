@@ -87,8 +87,9 @@ Flashea **siempre las dos mitades con la misma versión**: el parche cambia los 
 4. Inactividad: deja el teclado 5 min sin tocar con Caps Lock activo (o en una capa con color). Los LEDs se apagan; al pulsar cualquier tecla vuelven.
 5. Desconexión: con el teclado conectado, desconecta el TRRS. La izquierda parpadea **rojo rápido** (la derecha se apaga, no tiene alimentación). Al reconectar deja de parpadear y la derecha muestra la capa y el Caps actuales.
    **Ojo:** conectar/desconectar el TRRS con el USB enchufado puede dañar la RP2040 (corto momentáneo en los pines). Si prefieres no arriesgar, sáltate esta prueba o hazla una sola vez.
-6. Los colores de capa siguen igual: capa 0 apagado, 1 azul, 2 verde, 3 morado, 4 amarillo, 5 cian, 6 rosa, 7 blanco.
-7. Si el teclado queda "congelado" o se reinicia, vuelve a los UF2 `LED_CAPSWORD` (apartado 9) y revisa el apartado 8.
+6. Reinicio de la derecha (sin tocar el TRRS): con Caps Lock activo, pulsa y suelta RESET en la placa derecha; su LED vuelve a rojo tras el destello blanco. Tecla pegada: mantén una letra de la derecha en un editor de texto y deja RESET pulsado; la letra deja de repetirse en ~1,5 s.
+7. Los colores de capa siguen igual: capa 0 apagado, 1 azul, 2 verde, 3 morado, 4 amarillo, 5 cian, 6 rosa, 7 blanco.
+8. Si el teclado queda "congelado" o se reinicia, vuelve a los UF2 `LED_CAPSWORD` (apartado 9) y revisa el apartado 8.
 
 ## 6. Qué hace el parche (para entenderlo y para reaplicarlo a mano)
 
@@ -99,9 +100,9 @@ RMK oficial no expone el estado de Caps Word ni de los one-shot, y en el split *
 | `rmk/src/event/state.rs` | Define `IndicatorStateEvent { caps_word, one_shot, idle }` con `#[event(channel_size = 2, pubs = 2, subs = 4)]`. |
 | `rmk/src/event/mod.rs` | Lo reexporta. |
 | `rmk/src/keyboard.rs` | (a) `CapsWordState::deadline()` y `expire()`. (b) Campos `indicator_published`, `last_activity`, `idle` y la constante `INDICATOR_IDLE_TIMEOUT` (5 min). (c) `next_deadline()` incluye el plazo de Caps Word y el de inactividad; `fire_expired()` los cumple. (d) `sync_indicator_state()` publica el evento si cambió; se llama al final de cada vuelta de `run()`. |
-| `rmk/src/split/mod.rs` | Variantes `SplitMessage::IndicatorState` y `SplitMessage::Heartbeat` **al final** del enum, y las constantes `HEARTBEAT_INTERVAL` (500 ms) y `PERIPHERAL_TIMEOUT` (1,5 s). |
-| `rmk/src/split/peripheral.rs` | El periférico envía `Heartbeat` al arrancar y cada 500 ms, y publica el `IndicatorStateEvent` que recibe. |
-| `rmk/src/split/driver.rs` | El central reenvía `IndicatorStateEvent`; recuerda la última capa y estado enviados; si no recibe nada en 1,5 s marca la derecha como desconectada, y cuando vuelve a recibir la marca conectada y reenvía todo (`send_snapshot`). El LED lee ese estado con `rmk::split::current_peripheral_connected(0)` (nuevo, en `split/mod.rs`). |
+| `rmk/src/split/mod.rs` | Variantes `SplitMessage::IndicatorState`, `SplitMessage::Heartbeat` y `SplitMessage::Hello` **al final** del enum, y las constantes `HEARTBEAT_INTERVAL` (500 ms), `HELLO_ATTEMPTS` (4) y `PERIPHERAL_TIMEOUT` (1,5 s). |
+| `rmk/src/split/peripheral.rs` | El periférico envía `Hello` al arrancar (lo repite hasta 4 veces si el central no contesta) y después `Heartbeat` cada 500 ms, y publica el `IndicatorStateEvent` que recibe. |
+| `rmk/src/split/driver.rs` | El central reenvía `IndicatorStateEvent`; recuerda la última capa y estado enviados; si no recibe nada en 1,5 s marca la derecha como desconectada, y cuando vuelve a recibir la marca conectada y reenvía todo (`send_snapshot`). El LED lee ese estado con `rmk::split::current_peripheral_connected(0)` (nuevo, en `split/mod.rs`). También apunta las teclas pulsadas en la derecha (`held_keys`) y las suelta (`release_held_keys`) si se desconecta o si llega un `Hello` (se reinició); con `Hello` reenvía además todo el estado. Pruebas en `reconnect_tests`, al final del archivo. |
 | `rmk/src/split/serial/mod.rs` | Ya no marca la derecha como conectada para siempre al arrancar: lo decide el heartbeat. |
 
 Por qué hacen falta los plazos (`deadline`/`expire`, inactividad): en RMK oficial Caps Word caduca "en perezoso" (solo se comprueba al pulsar una tecla). Sin un despertador, el LED quedaría rojo hasta la siguiente pulsación. Si añades un plazo sin la parte de `fire_expired()` que lo cumple, el bucle de `run()` despierta sin parar: las dos piezas van juntas.

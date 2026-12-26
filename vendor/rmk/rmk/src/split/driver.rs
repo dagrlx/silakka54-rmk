@@ -16,7 +16,7 @@ use crate::event::DfuCmdEvent;
 #[cfg(feature = "_ble")]
 use crate::event::{BatteryStatusEvent, PeripheralBatteryEvent};
 use crate::event::{
-    KeyboardEvent, KeyboardEventSource, PeripheralConnectedEvent, SubscribableEvent, publish_event, publish_event_async,
+    KeyPos, KeyboardEvent, KeyboardEventSource, PeripheralConnectedEvent, SubscribableEvent, publish_event, publish_event_async,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +138,9 @@ mod tests {
     }
 }
 
+/// Keys one peripheral can hold at once; further presses are ignored.
+const MAX_HELD_KEYS: usize = 32;
+
 /// PeripheralManager runs on the central and manages communication with one split peripheral.
 /// It publishes input events from that peripheral and sends the central's state changes back.
 pub(crate) struct PeripheralManager<T: SplitReader + SplitWriter> {
@@ -147,6 +150,8 @@ pub(crate) struct PeripheralManager<T: SplitReader + SplitWriter> {
     pub(crate) id: usize,
     /// This peripheral's matrix size and placement in the central's keymap
     matrix_config: PeripheralMatrixConfig,
+    /// Keys (central keymap position) this peripheral holds down, released if it goes away.
+    held_keys: heapless::Vec<KeyPos, MAX_HELD_KEYS>,
     #[cfg(feature = "dfu_split")]
     pub(crate) passthrough_crc: crate::crc32::Crc32,
     /// Whether to skip hash comparison and always flash firmware.
@@ -167,6 +172,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
         Self {
             transceiver,
             matrix_config,
+            held_keys: heapless::Vec::new(),
             id,
             #[cfg(feature = "dfu_split")]
             passthrough_crc: crate::crc32::Crc32::new(),
@@ -262,6 +268,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
                     if connected {
                         connected = false;
                         set_peripheral_connected(self.id, false);
+                        self.release_held_keys().await;
                     }
                     last_rx = Instant::now();
                 }
@@ -269,7 +276,12 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
                     // Only well-formed messages count: a floating RX line produces read errors.
                     if read_result.is_ok() {
                         last_rx = Instant::now();
-                        if !connected {
+                        // The peripheral rebooted, maybe too fast for the timeout to notice.
+                        let rebooted = matches!(read_result, Ok(SplitMessage::Hello));
+                        if rebooted {
+                            self.release_held_keys().await;
+                        }
+                        if !connected || rebooted {
                             connected = true;
                             set_peripheral_connected(self.id, true);
                             if self.send_snapshot(layer, indicator_state).await.is_err() {
@@ -322,8 +334,15 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
         Ok(())
     }
 
+    /// Release every key the peripheral still holds: it can no longer send the releases itself.
+    async fn release_held_keys(&mut self) {
+        for pos in core::mem::take(&mut self.held_keys) {
+            publish_event_async(KeyboardEvent::key(pos.row, pos.col, false)).await;
+        }
+    }
+
     /// Process a single message from the peripheral.
-    async fn process_peripheral_message(&self, split_message: SplitMessage) {
+    async fn process_peripheral_message(&mut self, split_message: SplitMessage) {
         trace!("Got message from peripheral: {:?}", split_message);
         match split_message {
             SplitMessage::Key(e) => match e.source {
@@ -333,12 +352,20 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
                         error!("Invalid peripheral row/col: {} {}", key_pos.row, key_pos.col);
                         return;
                     }
-                    publish_event_async(KeyboardEvent::key(
-                        key_pos.row + self.matrix_config.row_offset,
-                        key_pos.col + self.matrix_config.col_offset,
-                        e.pressed,
-                    ))
-                    .await;
+                    let pos = KeyPos {
+                        row: key_pos.row + self.matrix_config.row_offset,
+                        col: key_pos.col + self.matrix_config.col_offset,
+                    };
+                    let held = self.held_keys.iter().position(|k| *k == pos);
+                    match (e.pressed, held) {
+                        (true, None) if self.held_keys.push(pos).is_ok() => {}
+                        (false, Some(i)) => {
+                            self.held_keys.remove(i);
+                        }
+                        // Already in that state, e.g. released here during a link dropout.
+                        _ => return,
+                    }
+                    publish_event_async(KeyboardEvent::key(pos.row, pos.col, e.pressed)).await;
                 }
                 _ => publish_event_async(e).await,
             },
@@ -358,7 +385,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
             SplitMessage::FirmwareUpdateConfirm => {
                 info!("dfu_split: stale update confirm in event loop, ignoring");
             }
-            SplitMessage::Heartbeat => {}
+            SplitMessage::Heartbeat | SplitMessage::Hello => {}
             _ => warn!("{:?} should not come from peripheral", split_message),
         }
     }
@@ -370,5 +397,167 @@ fn remember(msg: &SplitMessage, layer: &mut u8, indicator_state: &mut crate::eve
         SplitMessage::Layer(l) => *layer = *l,
         SplitMessage::IndicatorState(s) => *indicator_state = *s,
         _ => {}
+    }
+}
+
+#[cfg(all(test, not(feature = "_ble"), not(feature = "dfu_split")))]
+mod reconnect_tests {
+    use std::cell::RefCell;
+    use std::vec::Vec;
+
+    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+    use embassy_sync::channel::Channel;
+    use embassy_time::{Duration, Timer};
+
+    use super::*;
+    use crate::event::{IndicatorStateEvent, LayerChangeEvent};
+    use crate::split::peripheral::SplitPeripheral;
+    use crate::test_support::test_block_on;
+
+    /// One end of the link: `rx` is scripted by the test, `tx` records what was sent.
+    struct Link {
+        rx: Channel<NoopRawMutex, SplitMessage, 16>,
+        tx: RefCell<Vec<SplitMessage>>,
+    }
+
+    impl Link {
+        fn new() -> Self {
+            Self {
+                rx: Channel::new(),
+                tx: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl SplitReader for &Link {
+        async fn read(&mut self) -> Result<SplitMessage, SplitDriverError> {
+            Ok(self.rx.receive().await)
+        }
+    }
+
+    impl SplitWriter for &Link {
+        async fn write(&mut self, message: &SplitMessage) -> Result<usize, SplitDriverError> {
+            self.tx.borrow_mut().push(*message);
+            Ok(1)
+        }
+    }
+
+    fn key(row: u8, col: u8, pressed: bool) -> SplitMessage {
+        SplitMessage::Key(KeyboardEvent::key(row, col, pressed))
+    }
+
+    /// Run a central manager (right half at columns 6-11) while `script` drives the link, and
+    /// return the key events it published as `(row, col, pressed)`.
+    fn run_central(link: &Link, script: impl Future<Output = ()>) -> Vec<(u8, u8, bool)> {
+        let config = PeripheralMatrixConfig { rows: 5, cols: 6, row_offset: 0, col_offset: 6 };
+        let mut keys = Vec::new();
+        test_block_on(async {
+            let mut sub = KeyboardEvent::subscriber();
+            let collect = async {
+                loop {
+                    let e = sub.next_message_pure().await;
+                    if let KeyboardEventSource::Key(p) = e.source {
+                        keys.push((p.row, p.col, e.pressed));
+                    }
+                }
+            };
+            select(select(PeripheralManager::new(link, 0, config).run(), collect), script).await;
+        });
+        keys
+    }
+
+    #[test]
+    fn disconnect_releases_only_the_keys_still_held() {
+        let link = Link::new();
+        let keys = run_central(&link, async {
+            link.rx.send(SplitMessage::Hello).await;
+            link.rx.send(key(2, 1, true)).await;
+            link.rx.send(key(1, 0, true)).await;
+            link.rx.send(key(1, 0, false)).await;
+            Timer::after_secs(4).await;
+            assert!(!current_peripheral_connected(0));
+        });
+        assert_eq!(keys, [(2, 7, true), (1, 6, true), (1, 6, false), (2, 7, false)]);
+    }
+
+    #[test]
+    fn release_after_a_dropout_is_not_repeated() {
+        let link = Link::new();
+        let keys = run_central(&link, async {
+            link.rx.send(key(2, 1, true)).await;
+            Timer::after_secs(4).await;
+            link.rx.send(SplitMessage::Heartbeat).await;
+            link.rx.send(key(2, 1, false)).await;
+            link.rx.send(key(2, 1, true)).await;
+            link.rx.send(key(2, 1, false)).await;
+            Timer::after_millis(10).await;
+        });
+        assert_eq!(keys, [(2, 7, true), (2, 7, false), (2, 7, true), (2, 7, false)]);
+    }
+
+    #[test]
+    fn heartbeats_keep_a_held_key_down() {
+        let link = Link::new();
+        let keys = run_central(&link, async {
+            link.rx.send(key(2, 1, true)).await;
+            for _ in 0..10 {
+                Timer::after_millis(500).await;
+                link.rx.send(SplitMessage::Heartbeat).await;
+            }
+            Timer::after_millis(10).await;
+        });
+        assert_eq!(keys, [(2, 7, true)]);
+    }
+
+    #[test]
+    fn fast_reboot_releases_keys_and_resends_state() {
+        let link = Link::new();
+        let keys = run_central(&link, async {
+            link.rx.send(SplitMessage::Hello).await;
+            link.rx.send(key(2, 1, true)).await;
+            Timer::after_millis(10).await;
+            publish_event(LayerChangeEvent::new(2));
+            let state = IndicatorStateEvent { caps_word: true, ..Default::default() };
+            publish_event(state);
+            Timer::after_millis(10).await;
+            link.tx.borrow_mut().clear();
+
+            link.rx.send(SplitMessage::Hello).await;
+            Timer::after_millis(10).await;
+            assert!(current_peripheral_connected(0));
+            let sent = link.tx.borrow();
+            assert!(matches!(sent[0], SplitMessage::ConnectionStatus(_)));
+            assert!(sent.iter().any(|m| matches!(m, SplitMessage::KeyboardIndicator(_))));
+            assert!(sent.iter().any(|m| matches!(m, SplitMessage::Layer(2))));
+            assert!(sent.iter().any(|m| matches!(m, SplitMessage::IndicatorState(s) if *s == state)));
+        });
+        assert_eq!(keys, [(2, 7, true), (2, 7, false)]);
+    }
+
+    /// Hellos and heartbeats a peripheral sends in 4 s, with the central answering at `answer`.
+    fn peripheral_pings(answer: Option<Duration>) -> (usize, usize) {
+        let link = Link::new();
+        test_block_on(async {
+            let mut peripheral = SplitPeripheral::new(&link);
+            let script = async {
+                if let Some(at) = answer {
+                    Timer::after(at).await;
+                    link.rx.send(SplitMessage::ConnectionStatus(Default::default())).await;
+                }
+                Timer::after(Duration::from_millis(4100) - answer.unwrap_or(Duration::from_ticks(0))).await;
+            };
+            select(peripheral.run(), script).await;
+        });
+        let tx = link.tx.borrow();
+        assert!(matches!(tx[0], SplitMessage::Hello));
+        let hello = tx.iter().filter(|m| matches!(m, SplitMessage::Hello)).count();
+        (hello, tx.len() - hello)
+    }
+
+    #[test]
+    fn peripheral_says_hello_until_answered() {
+        assert_eq!(peripheral_pings(Some(Duration::from_millis(10))), (1, 8));
+        assert_eq!(peripheral_pings(Some(Duration::from_millis(700))), (2, 7));
+        assert_eq!(peripheral_pings(None), (crate::split::HELLO_ATTEMPTS as usize, 5));
     }
 }

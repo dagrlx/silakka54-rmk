@@ -112,10 +112,16 @@ pub(crate) enum SplitMessage {
     IndicatorState(IndicatorStateEvent),
     /// Liveness ping from peripheral to central, every `HEARTBEAT_INTERVAL`.
     Heartbeat,
+    /// Sent instead of `Heartbeat` by a peripheral that just booted, until the central answers
+    /// (at most `HELLO_ATTEMPTS` times). A reboot shorter than `PERIPHERAL_TIMEOUT` is invisible
+    /// otherwise: the central must release that half's keys and resend its state.
+    Hello,
 }
 
 /// How often the peripheral sends `SplitMessage::Heartbeat`.
 pub(crate) const HEARTBEAT_INTERVAL: embassy_time::Duration = embassy_time::Duration::from_millis(500);
+/// How many times a booting peripheral sends `SplitMessage::Hello` before giving up on an answer.
+pub(crate) const HELLO_ATTEMPTS: u8 = 4;
 /// Without any message for this long the central marks the peripheral as disconnected.
 pub(crate) const PERIPHERAL_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_millis(1500);
 

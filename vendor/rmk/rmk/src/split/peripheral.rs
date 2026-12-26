@@ -105,18 +105,25 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
 
         let mut key_sub = KeyboardEvent::subscriber();
         let mut pointing_sub = PointingEvent::subscriber();
-        // Liveness for the central: one message right away, then one per interval.
-        self.split_driver.write(&SplitMessage::Heartbeat).await.ok();
+        // Liveness for the central: one message right away, then one per interval. The first ones
+        // announce the boot, and are repeated because line noise can corrupt one of them.
+        self.split_driver.write(&SplitMessage::Hello).await.ok();
+        let mut hello_left = super::HELLO_ATTEMPTS - 1;
         let mut heartbeat = embassy_time::Ticker::every(super::HEARTBEAT_INTERVAL);
         #[cfg(feature = "_ble")]
         let mut battery_sub = BatteryStatusEvent::subscriber();
 
         loop {
+            let ping = if hello_left > 0 {
+                SplitMessage::Hello
+            } else {
+                SplitMessage::Heartbeat
+            };
             let read_message_to_send = async {
                 crate::select_biased_with_feature! {
                     e = key_sub.next_message_pure().fuse() => SplitMessage::Key(e),
                     e = pointing_sub.next_message_pure().fuse() => SplitMessage::Pointing(e),
-                    _ = heartbeat.next().fuse() => SplitMessage::Heartbeat,
+                    _ = heartbeat.next().fuse() => ping,
                     with_feature("_ble"): e = battery_sub.next_event().fuse() => SplitMessage::BatteryStatus(e),
                 }
             };
@@ -127,6 +134,8 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     Ok(split_message) => match split_message {
                         SplitMessage::ConnectionStatus(status) => {
                             trace!("Received central connection status: {:?}", status);
+                            // First message of the central's snapshot: it knows we are here.
+                            hello_left = 0;
                             update_status(|c| *c = status);
                             // The central sends this only after subscribing to split notifications.
                             #[cfg(feature = "_ble")]
@@ -269,6 +278,9 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                 },
                 Either::Second(e) => {
                     debug!("Writing split message {:?} to central", e);
+                    if matches!(e, SplitMessage::Hello) {
+                        hello_left = hello_left.saturating_sub(1);
+                    }
                     self.split_driver.write(&e).await.ok();
                 }
             }

@@ -1,2 +1,10 @@
 [tools]
-rust = { version = "1.101.0", targets = "thumbv6m-none-eabi" }
+rust = "latest"
+
+[tasks.build]
+description = "Compila el firmware con el Rust más reciente (acepta los argumentos de build.sh)"
+run = [
+  # Cada versión nueva de Rust se instala sin el target de la RP2040.
+  "rustup target add thumbv6m-none-eabi",
+  "./build.sh",
+]
