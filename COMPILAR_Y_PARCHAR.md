@@ -194,4 +194,21 @@ Y cambia a mano el `rev` de `rmk` en `Cargo.toml` por el hash completo del commi
 
 ## 10. Control de versiones
 
-Este proyecto usa **jj** en local. Los cambios no se sincronizan con ningún remoto: no ejecutes `jj git push` ni equivalentes. Haz `jj describe`/`jj squash` cuando tú decidas. `target/` está en `.gitignore`; `vendor/` sí debe versionarse porque contiene el RMK parchado.
+Este proyecto usa **jj** y está publicado en <https://github.com/dagrlx/silakka54-rmk>. Nada se sube solo. Para guardar un cambio en local:
+
+```sh
+jj describe -m "Qué cambia"
+jj new
+```
+
+Y para publicarlo:
+
+```sh
+jj bookmark move main --to @-
+jj git push --bookmark main
+```
+
+- Lo ya publicado no se reescribe: para corregir algo, haz un cambio nuevo.
+- No conviertas el repo en *colocated* (sin carpeta `.git` visible): RMK incluye en el firmware el commit que lee con `git`, y si cambia, el teclado borra lo guardado en Vial. Por lo mismo, compilar desde un clon hecho con `git clone` puede borrarlo una vez.
+- `target/` está en `.gitignore`; `vendor/` sí debe versionarse porque contiene el RMK parchado.
+- Compilar con `--vanilla` modifica `Cargo.lock`. Es normal: `jj restore Cargo.lock` lo deja como estaba.
