@@ -10,3 +10,7 @@ Keymap, tap dances y combos portados de `../silakka54_21-10-26.vil`. Matriz toma
 - `keyboard.toml` y `vial.json` se editan a mano.
 
 **Guía completa (compilar, parchar, flashear, actualizar RMK): `COMPILAR_Y_PARCHAR.md`.** Compilar: `mise run build <sufijo>` (parcheado) o `mise run build --vanilla <sufijo>` (RMK oficial sin parche).
+
+## Licencia
+
+Este proyecto se distribuye bajo `MIT OR Apache-2.0`, igual que RMK. `vendor/rmk/` es una copia de [RMK](https://github.com/rmk-rs/rmk) (commit `3f460b0`) modificada con el parche de `patches/`; sus licencias están en `licenses/rmk/`.
